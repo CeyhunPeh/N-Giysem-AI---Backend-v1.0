@@ -1,6 +1,7 @@
 import os
 import httpx
 import logging
+import colorsys
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 import google.generativeai as genai
@@ -47,36 +48,50 @@ LAST_WORKING_MODEL = None
 
 def get_color_harmony(color_hex: str):
     """
-    Kullanıcının belirttiği rengin uyumlu olduğu renk paletlerini (analog, tamamlayıcı vb.) PalettesPro üzerinden bulur.
-    color_hex formatı '#' işareti ile başlamalıdır (Örn: #ff0000).
+    Kullanıcının belirttiği rengin uyumlu olduğu renkleri (Tamamlayıcı ve Analog) 
+    matematiksel olarak hesaplar. Dış API kullanmadığı için ASLA engellenmez ve anında çalışır.
     """
-    url = "https://palettespro.com/api/v1/color-harmony"
-    
-    # HEX kodu '#' ile başlamıyorsa ekle
-    if not color_hex.startswith('#'):
-        color_hex = f"#{color_hex}"
-        
-    params = {
-        'color': color_hex,
-        'formats': 'hex',
-        'schemes': 'analogous,complementary'
-    }
-    
-    # Büyü burada: Bot korumasını aşmak için tarayıcı kimliği (User-Agent) ekliyoruz
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-    }
-    
     try:
-        with httpx.Client(timeout=10.0) as client:
-            # headers parametresini isteğe dahil ettik
-            response = client.get(url, params=params, headers=headers)
-            if response.status_code == 200:
-                return response.json()
-            return {"hata": f"Renk verisi alınamadı. Durum Kodu: {response.status_code}"}
+        # Hex formatını temizle (# varsa kaldır)
+        color_hex = color_hex.replace('#', '').strip()
+        
+        # Siyah ve beyaz gibi özel durumlar için basit koruma
+        if color_hex.lower() in ["000000", "ffffff"]:
+            return {"orijinal_renk": f"#{color_hex}", "uyum": "Her renkle uyumludur."}
+            
+        if len(color_hex) != 6:
+            return {"hata": "Geçerli bir 6 haneli HEX kodu bulunamadı."}
+
+        # Hex'i RGB'ye çevir (0.0 ile 1.0 arası değerler)
+        r, g, b = tuple(int(color_hex[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+        
+        # RGB'yi HSV'ye (Hue/Ton, Saturation/Doygunluk, Value/Parlaklık) çevir
+        h, s, v = colorsys.rgb_to_hsv(r, g, b)
+
+        # --- Uyumlu Renkleri Hesapla (Renk Çemberi Mantığı) ---
+        
+        # 1. Tamamlayıcı (Complementary) - Renk çemberinde tam karşısı (+180 derece, yani +0.5)
+        comp_h = (h + 0.5) % 1.0
+        
+        # 2. Analog (Analogous) - Yanındaki renkler (+30 ve -30 derece, yani ~0.083)
+        ana1_h = (h + 0.083) % 1.0
+        ana2_h = (h - 0.083) % 1.0
+
+        # HSV'yi tekrar HEX formatına çeviren yardımcı fonksiyon
+        def hsv_to_hex(hue, sat, val):
+            r_out, g_out, b_out = colorsys.hsv_to_rgb(hue, sat, val)
+            return f"#{int(r_out*255):02x}{int(g_out*255):02x}{int(b_out*255):02x}"
+
+        return {
+            "orijinal_renk": f"#{color_hex}",
+            "tamamlayici_renk": hsv_to_hex(comp_h, s, v),
+            "analog_renkler": [hsv_to_hex(ana1_h, s, v), hsv_to_hex(ana2_h, s, v)],
+            "bilgi": "Bu renkler matematiksel renk teorisi ile %100 uyumlu olarak hesaplanmıştır."
+        }
+        
     except Exception as e:
-        logger.error(f"PalettesPro API Hatası: {e}")
-        return {"hata": "Renk uyumu servisine şu an ulaşılamıyor."}
+        logger.error(f"Renk Hesaplama Hatası: {e}")
+        return {"hata": "Renk kodları hesaplanırken bir sorun oluştu."}
 
 def search_clothing(query: str):
     """
